@@ -1,0 +1,62 @@
+# Histórico da refatoração dos testes do FlowSLA
+
+Trabalhamos nas três branches `refactor/all-tests`. Usamos como ponto de partida os commits `b236659` do frontend, `c7f09e7` do backend e `9c156ff` do MS.
+
+## Frontend
+
+- **CSV do relatório de SLA.** Tínhamos uma exportação demonstrativa com dados locais. Criamos duas empresas, encerramos chamados pela API para produzir apurações reais e passamos a alternar o período e o cliente no portal. Conferimos os dados exibidos e as linhas do CSV baixado. Um CSV que inclua a segunda empresa quando o filtro seleciona a primeira deve falhar. Confirmamos a descoberta da jornada em Chromium. A execução integrada parou antes de abrir o navegador porque o Docker recusou o acesso ao socket. A suíte de interface pública descobriu 17 cenários e a execução local parou quando o build SSR tentou abrir um socket de loopback.
+- **Acesso e ciclo do chamado.** Substituímos o seletor de perfil de demonstração pelo login no Keycloak e passamos a confirmar estados persistidos após as ações do gestor, técnico e cliente. A jornada de conclusão deve detectar uma evidência que fica pendente ou uma validação que deixa o chamado em `RESOLVIDO`. O Playwright descobriu oito jornadas em Chromium e três em cada navegador adicional na configuração de release. Ajustamos a criação do cliente de massa para reaproveitar a configuração dos mapeadores e deixar o Keycloak gerar os identificadores do novo cliente.
+- **Erro e recuperação na lista do cliente.** Movemos a falha de listagem para um teste de componente com resposta HTTP 503. Observamos que ler `rxResource.value()` no estado de erro interrompia a renderização. Passamos a consultar `hasValue()` antes da leitura. A expectativa reproduz a regressão se a tela voltar a esconder “Tentar novamente” após um 503. Depois da correção, os 103 testes do frontend passaram.
+- **Auditoria e evidência expurgada.** Transferimos as verificações para TestBed. Conferimos o filtro da trilha e os metadados de `EV-4310` sem criar uma simulação de download. O cenário deve detectar se o horário de expurgo deixar de ser renderizado.
+
+## Backend
+
+- **PostgreSQL e isolamento.** O PostgreSQL iniciava junto com cada contexto Spring. Movemos o container para o escopo da JVM e passamos a migrar um banco lógico por contexto. Uma migração ou registro introduzido num contexto deve ficar fora do banco dos demais. Na primeira execução em UTC vimos uma instância PostgreSQL atender onze bancos lógicos. A configuração padrão de conexões ociosas do Hikari atingiu o limite do servidor e produziu 45 erros. Configuramos os pools de teste para liberar conexões ociosas e repetimos a suíte. A rodada completa em UTC passou com 570 testes em 10 min 6 s e registrou uma instância de PostgreSQL e 18 bancos lógicos. A repetição em ordem inversa passou com os mesmos 570 testes, uma instância e 18 bancos em 10 min 44 s.
+- **Matriz de autorização.** Centralizamos a rejeição por papel nas rotas de gestor, técnico e cliente. Mantivemos nas integrações os casos de isolamento, persistência e efeitos colaterais. A matriz deve falhar se um técnico receber a validação do corpo de uma ação exclusiva do gestor. Os nove casos de `AcessoPorRotaTest` passaram na suíte completa.
+- **Contratos gerados.** Os testes reescreviam os arquivos versionados quando detectavam divergência. Passamos a gerar os contratos em `target/contratos-gerados/` e deixamos a atualização intencional em `make regenerar-contratos`. Os nove testes do gerador de schemas passaram. Em uma cópia com um título divergente previamente commitado, um teste falhou e a árvore continuou limpa. A regeneração explícita restaurou os nove testes verdes. Os três casos de `OpenApiContratoTest` passaram na suíte completa.
+
+## MS de notificações
+
+- **Entrega e métrica do consumidor.** Antes, o fluxo seguro validava a lista e a leitura com tokens reais, e outros testes verificavam o acesso às métricas. Acrescentamos um scrape HTTP autenticado antes e depois de consumir a atribuição no RabbitMQ. O teste deve detectar o desaparecimento de `notificacoes_entregas_total` ou a troca de um dos rótulos `canal="interna"` e `resultado="processado"`. Na cópia com o checkout irmão presente, os 182 testes locais do MS passaram sem pular casos. O perfil completo também precisa de infraestrutura real. A execução de `completo-it` ficou pendente porque o Failsafe 3.5.6 não estava no cache Maven e o diretório de dependências estava somente para leitura.
+- **Notificação do produtor real.** A antiga jornada usava itens locais. A nova abre um chamado real, posiciona e atribui pela interface, identifica no Mailpit a mensagem destinada à empresa e abre no portal do técnico a notificação criada pela atribuição. A expectativa detecta tanto a ausência do e-mail quanto uma leitura que se perca ao recarregar. A entrega real nessa jornada depende da execução da stack integrada.
+
+## CI
+
+- **Combinação dos três repositórios.** Antes, o frontend rodava uma suíte simulada independente. Os workflows passam a resolver os SHAs uma vez e publicá-los no resumo e nos artefatos. Em `main`, usamos os SHAs irmãos fixados e ampliamos as jornadas críticas para Firefox e WebKit. Uma versão incompatível de um schema deve interromper o executor antes da subida da stack. Validamos com respostas simuladas da API do GitHub a seleção do merge do PR, dois SHAs consultados em develop, pins de main, rejeição de pin ausente e disparo manual. Também comparamos os oito schemas atuais. Numa árvore Git isolada e limpa, o comparador reportou tanto a falta de `resolucao.schema.json` quanto a alteração de `atribuicao.schema.json`.
+- **Tempo, cache e cobertura.** Preparamos uma medição no mesmo runner, com uma segunda passagem da versão atual em ordem inversa. Na execução inversa local, o cache Spring registrou 4.725 acertos, 18 faltas, zero falhas e 17 contextos ao final. Concluímos a comparação local de tempo, inicializações e cache com a linha de base. A medição com JaCoCo aguarda o runner com acesso às dependências. O JaCoCo 0.8.13 estava fora do cache e a consulta ao Maven Central falhou na resolução de DNS. O piloto remoto também segue pendente. Mantivemos a ativação dos checks obrigatórios condicionada ao resultado verde do piloto nas duas bases.
+
+### Medição local em 04/12/2026
+
+Executamos os dois checkouts descartáveis em sequência no mesmo runner com `TZ=UTC ./mvnw clean test`, classes em ordem alfabética e logs do cache Spring.
+
+| Verificação | Linha de base `c7f09e7` | Refatoração `7e8de1e` |
+| --- | --- | --- |
+| Testes aprovados | 568 | 570 |
+| Tempo registrado pelo Maven | 14 min 54 s | 8 min 33 s |
+| Inicializações do PostgreSQL | 18 | 1 |
+| Cache Spring | 4.810 acertos, 18 faltas, zero falhas | 4.725 acertos, 18 faltas, zero falhas |
+
+Conferimos a redução de inicializações com os logs do Testcontainers. A comparação local não incluiu instrumentação JaCoCo porque o plugin estava fora do cache e a sessão não conseguiu resolver o Maven Central.
+
+### Commits locais
+
+| Repositório | Commits |
+| --- | --- |
+| Frontend | `5a468fb` jornadas, `126f911` migração para componentes, `6aee6c0` CI, `bbae02a` ajuste da massa e das asserções do relatório, `7b5bf72` estrutura E2E na documentação |
+| MS de notificações | `e309bc1` scrape autenticado, `a2ef92c` empacotamento, `080e424` CI integrado |
+| Backend | `39c56c1` verificação de contratos, `4cb9a91` PostgreSQL e infraestrutura compartilhada, `6808381` consolidação, `7e8de1e` CI e medição, `f2fa1df` resultado da medição local |
+
+Concluímos as validações completas em UTC antes dos quatro commits do backend. A última rodada passou com 570 testes em 9 min 35 s. Conferimos que os três repositórios ficaram limpos.
+
+Na retomada, conferimos os arquivos de testes existentes e atualizamos a árvore do README do frontend. A referência a `example.spec.ts` ainda apontava para um teste removido. Registramos a pasta das jornadas e o executor integrado.
+
+## Retomada em 05/12/2026
+
+- **Interface pública com o SSR.** Abrimos a landing em Chromium e vimos que a descoberta OIDC falhava antes de o Angular hidratar o HTML. Acrescentamos à suíte pública uma resposta local para o documento de descoberta, que permite exercitar teclado, foco e movimento sem iniciar serviços de autenticação. Os 17 cenários passaram, incluindo os capítulos renderizados com JavaScript desativado. As jornadas integradas usam o Keycloak da stack.
+- **Inicialização do RabbitMQ no piloto.** A primeira tentativa integrada derrubou o RabbitMQ com `eacces` ao ler `.erlang.cookie`. Passamos a executar o diagnóstico de saúde com o usuário do broker e preservamos seu volume descartável. Na nova tentativa, a stack ficou saudável e abriu o navegador.
+- **Cadastro e abertura na interface.** No navegador, a opção da política inclui `· v1`, e o corpo da resposta pode ficar indisponível depois da transição da tela. Passamos a selecionar o rótulo exibido, identificar os registros pelo cabeçalho `Location` e verificar os dados depois da ação. Cadastros, inativação de técnico e abertura com conclusão e validação passaram em Chromium.
+- **Entrega e CSV no navegador.** Encontramos mensagens de posicionamento na fila de falhas porque o schema do consumidor rejeitava o domínio `.local` dos contatos de teste. Confirmamos o erro em `destinatarios` no próprio payload do outbox e usamos `example.com` nos contatos sintéticos. A mensagem apareceu no Mailpit e a atribuição ficou lida após recarregar. No relatório, conferimos o cliente e o mês enviados pela tela e consultamos os dados do filtro antes de comparar as linhas do CSV baixado. As duas jornadas passaram em Chromium com o backend e o MS de `develop`.
+- **Scrape e empacotamento do MS.** Na primeira tentativa, o RabbitMQ excedeu o prazo de inicialização. Repetimos `-Pcompleto-it verify` e obtivemos 182 testes locais e 85 de integração sem falhas nem casos pulados. O `FluxoSeguroIT` confirmou o incremento do contador autenticado depois de receber a atribuição. Conferimos no build da stack E2E que `SKIP_TESTS=true` pulou a segunda execução. O build avulso executou o Surefire por padrão, com 181 testes aprovados e um pulado porque o checkout do backend fica fora da imagem.
+- **Cobertura da suíte do backend.** Conseguimos baixar o JaCoCo 0.8.13 e medir os commits `c7f09e7` e `f2fa1df` no mesmo runner. Interrompemos a primeira tentativa por um timeout do PostgreSQL na linha de base. Na repetição, registramos 97,71% de cobertura de instruções nas três passagens. Passaram 568 testes com 18 inicializações na base, 570 com uma inicialização na refatoração e 570 com uma inicialização na ordem inversa. O cache Spring registrou 18 faltas e zero falhas nas três passagens. Os tempos de parede foram 26 min 32 s, 8 min 41 s e 7 min 53 s. A linha de base coincidiu com as subidas da stack E2E e teve maior contenção de disco. Usamos a comparação de 04/12 para comparar a duração em rodadas dedicadas.
+- **Acesso do workflow aos repositórios.** Confirmamos na API do GitHub que os três repositórios são públicos. O passo obrigatório do GitHub App impedia testar o workflow sem provisionar uma credencial adicional. Passamos a usar o token padrão de Actions e a solicitar o token do GitHub App quando `E2E_APP_ID` está configurada. Nesse caso, mantivemos o encaminhamento dos PRs de forks para uma branch interna revisada. O `actionlint` passou nos três workflows. No disparo manual, simulamos o GitHub ainda calculando o merge do PR e conferimos que o executor aguardou o SHA. Também verificamos a rejeição de merge em conflito, espera vencida, PR de fork ou fechado. O piloto em GitHub Actions aguarda a publicação das branches.
+- **Validação local de release.** As primeiras subidas excederam os prazos do PostgreSQL e do Keycloak. Demos tempo para a inicialização e fizemos o PostgreSQL responder pela porta TCP antes de liberar as dependências. No Firefox, aguardamos o posicionamento salvo aparecer na tela antes de atribuir o técnico e a entrega do MS antes de conferir o sino. No WebKit local, removemos `GIO_MODULE_DIR` da execução para evitar o carregamento de bibliotecas do VS Code via Snap. A rodada registrou 13 aprovações, incluindo os três casos em Firefox e os três em WebKit. O CSV excedeu o prazo do redirecionamento após o login. Aumentamos a espera por esse redirecionamento e passamos a aguardar o seletor de período antes de escolher o mês anterior. O CSV passou na repetição isolada, completando a verificação dos 14 cenários em duas execuções.
